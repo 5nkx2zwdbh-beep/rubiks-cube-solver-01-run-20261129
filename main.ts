@@ -163,6 +163,21 @@ function parseFacelets(s: string): Cubie | null {
     ep[i] = j;
     eo[i] = o;
   }
+  if (co.reduce((a, b) => a + b, 0) % 3 !== 0) return null;
+  if (eo.reduce((a, b) => a + b, 0) % 2 !== 0) return null;
+  let invC = 0;
+  for (let i = 0; i < 8; i++) {
+    for (let j = i + 1; j < 8; j++) {
+      if (cp[i] > cp[j]) invC++;
+    }
+  }
+  let invE = 0;
+  for (let i = 0; i < 12; i++) {
+    for (let j = i + 1; j < 12; j++) {
+      if (ep[i] > ep[j]) invE++;
+    }
+  }
+  if ((invC & 1) !== (invE & 1)) return null;
   return { cp, co, ep, eo };
 }
 
@@ -262,7 +277,7 @@ function permDecode(idx: number, n: number, p: number[]): void {
 
 function cpEncode(cp: number[]): number { return permEncode(cp, 8); }
 function epUdEncode(ep: number[]): number {
-  return permEncode([ep[0], ep[1], ep[2], ep[3], ep[4], ep[5], ep[6], ep[7]], 8);
+  return permEncode(ep, 8);
 }
 function spEncode(ep: number[]): number {
   return permEncode([ep[8] - 8, ep[9] - 8, ep[10] - 8, ep[11] - 8], 4);
@@ -277,19 +292,20 @@ const N_CP = 40320;
 const N_EP = 40320;
 const N_SP = 24;
 
-let twistMove: Int32Array;
-let flipMove: Int32Array;
-let sliceMove: Int32Array;
-let cpMove: Int32Array;
-let epMove: Int32Array;
-let spMove: Int32Array;
-let slicePrune: Uint8Array;
-// Combined pruning tables: the pair (twist, flip) for phase 1, and the
-// pairs (corner permutation, slice permutation) and (UD-edge permutation,
-// slice permutation) for phase 2. A pair's distance is at least the max
-// of the two single distances and usually larger, so the search prunes
-// far harder than with the single tables alone.
+let twistMove: Uint16Array;
+let flipMove: Uint16Array;
+let sliceMove: Uint16Array;
+let cpMove: Uint16Array;
+let epMove: Uint16Array;
+let spMove: Uint16Array;
+// Combined pruning tables: the pairs (twist, flip), (twist, slice), and
+// (flip, slice) for phase 1, and the pairs (corner permutation, slice
+// permutation) and (UD-edge permutation, slice permutation) for phase 2.
+// A pair's distance is at least the max of the two single distances and
+// usually larger, so the search prunes far harder than with single tables.
 let twistFlipPrune: Uint8Array;
+let twistSlicePrune: Uint8Array;
+let flipSlicePrune: Uint8Array;
 let cpSlicePrune: Uint8Array;
 let epSlicePrune: Uint8Array;
 
@@ -297,12 +313,12 @@ let epSlicePrune: Uint8Array;
 // coordinate, take a cube carrying only that coordinate, apply the move,
 // and read the coordinate back.
 function buildTables(): void {
-  twistMove = new Int32Array(N_TWIST * 18);
-  flipMove = new Int32Array(N_FLIP * 18);
-  sliceMove = new Int32Array(N_SLICE * 18);
-  cpMove = new Int32Array(N_CP * 10);
-  epMove = new Int32Array(N_EP * 10);
-  spMove = new Int32Array(N_SP * 10);
+  twistMove = new Uint16Array(N_TWIST * 18);
+  flipMove = new Uint16Array(N_FLIP * 18);
+  sliceMove = new Uint16Array(N_SLICE * 18);
+  cpMove = new Uint16Array(N_CP * 10);
+  epMove = new Uint16Array(N_EP * 10);
+  spMove = new Uint16Array(N_SP * 10);
 
   const co = new Array<number>(8);
   const eo = new Array<number>(12);
@@ -365,15 +381,16 @@ function buildTables(): void {
     }
   }
 
-  slicePrune = buildPrune(sliceMove, N_SLICE, 18);
   twistFlipPrune = buildPairPrune(twistMove, N_TWIST, flipMove, N_FLIP, 18);
+  twistSlicePrune = buildPairPrune(twistMove, N_TWIST, sliceMove, N_SLICE, 18);
+  flipSlicePrune = buildPairPrune(flipMove, N_FLIP, sliceMove, N_SLICE, 18);
   cpSlicePrune = buildPairPrune(cpMove, N_CP, spMove, N_SP, 10);
   epSlicePrune = buildPairPrune(epMove, N_EP, spMove, N_SP, 10);
 }
 
 // Breadth-first distances of a pair of coordinates from the solved pair,
 // over the two coordinates' move tables. The pair index is a * sizeB + b.
-function buildPairPrune(moveA: Int32Array, sizeA: number, moveB: Int32Array, sizeB: number, nMoves: number): Uint8Array {
+function buildPairPrune(moveA: Uint16Array, sizeA: number, moveB: Uint16Array, sizeB: number, nMoves: number): Uint8Array {
   const N = sizeA * sizeB;
   const dist = new Uint8Array(N);
   dist.fill(255);
@@ -403,7 +420,7 @@ function buildPairPrune(moveA: Int32Array, sizeA: number, moveB: Int32Array, siz
 }
 
 // Breadth-first distances from the solved coordinate, over the move table.
-function buildPrune(move: Int32Array, size: number, nMoves: number): Uint8Array {
+function buildPrune(move: Uint16Array, size: number, nMoves: number): Uint8Array {
   const dist = new Uint8Array(size);
   dist.fill(255);
   dist[0] = 0;
@@ -437,12 +454,13 @@ let foundDepth2 = -1;
 // two runs of the program write identical bytes.
 const FIND_CAP = 400000;
 const ENUM_CAP = 100000000;
-const KEEP = 5000;
+const KEEP = 25000;
 const P2_FIRST_CAP = 15000000;
 const P2_PROBE_CAP = 5000000;
 const P2_TOTAL_CAP = 300000000;
 const P2_MAX_FIRST = 16;
 const P2_MAX_FALLBACK = 18;
+const P2_MOVES = new Set<number>([0, 1, 2, 4, 7, 9, 10, 11, 13, 16]);
 
 // Phase-1 depth-first search to `limit`. Records every solution found
 // (a state with twist, flip and slice all zero) into `out`, up to `want`.
@@ -457,15 +475,16 @@ const P2_MAX_FALLBACK = 18;
 function dfs1(tw: number, fl: number, sl: number, depth: number, limit: number,
   lastFace: number, out: Int32Array[], want: number, cap: number, ctr: Counter): boolean {
   if (++ctr.n > cap) { ctr.abort = true; return true; }
-  const h = Math.max(twistFlipPrune[tw * 2048 + fl], slicePrune[sl]);
+  const h = Math.max(twistFlipPrune[tw * 2048 + fl], twistSlicePrune[tw * 495 + sl], flipSlicePrune[fl * 495 + sl]);
   if (depth + h > limit) return false;
   if (h === 0) {
-    out.push(path1.slice(0, depth));
-    if (out.length >= want) return true;
-    if (depth === limit) return false;
-  } else if (depth === limit) {
+    if (depth === limit && (depth === 0 || !P2_MOVES.has(path1[depth - 1]))) {
+      out.push(path1.slice(0, depth));
+      if (out.length >= want) return true;
+    }
     return false;
   }
+  if (depth === limit) return false;
   for (let m = 0; m < 18; m++) {
     const face = (m / 3) | 0;
     if (face === lastFace) continue;
@@ -502,60 +521,73 @@ function dfs2(cpI: number, epI: number, spI: number, depth: number, limit: numbe
 // deepening from the pruning-table bound up to maxDepth. Null when none
 // was found inside the node budget.
 function searchPhase2(cpI: number, epI: number, spI: number, maxDepth: number,
-  cap: number, firstFace: number): { moves: number[] | null; nodes: number } {
+  cap: number, firstFace: number): { moves: number[] | null; nodes: number; aborted: boolean } {
   const ctr: Counter = { n: 0, abort: false };
   const h0 = Math.max(cpSlicePrune[cpI * 24 + spI], epSlicePrune[epI * 24 + spI]);
   for (let limit = h0; limit <= maxDepth; limit++) {
     foundDepth2 = -1;
     const stop = dfs2(cpI, epI, spI, 0, limit, firstFace, cap, ctr);
-    if (ctr.abort) return { moves: null, nodes: ctr.n };
-    if (stop) return { moves: Array.from(path2.slice(0, foundDepth2)), nodes: ctr.n };
+    if (ctr.abort) return { moves: null, nodes: ctr.n, aborted: true };
+    if (stop) return { moves: Array.from(path2.slice(0, limit)), nodes: ctr.n, aborted: false };
   }
-  return { moves: null, nodes: ctr.n };
+  return { moves: null, nodes: ctr.n, aborted: false };
 }
 
 // The phase-2 coordinates of the cube a phase-1 move list leaves behind.
 function phase2Start(cube: Cubie, p1: Int32Array): [number, number, number] {
   const cp = cube.cp.slice();
-  const co = cube.co.slice();
   const ep = cube.ep.slice();
-  const eo = cube.eo.slice();
   const sCp = new Array<number>(8);
-  const sCo = new Array<number>(8);
   const sEp = new Array<number>(12);
-  const sEo = new Array<number>(12);
   for (const m of p1) {
     const M = MOVE_T[m];
-    for (let i = 0; i < 8; i++) { sCp[i] = cp[M.cp[i]]; sCo[i] = (co[M.cp[i]] + M.co[i]) % 3; }
-    for (let i = 0; i < 12; i++) { sEp[i] = ep[M.ep[i]]; sEo[i] = (eo[M.ep[i]] + M.eo[i]) % 2; }
-    for (let i = 0; i < 8; i++) { cp[i] = sCp[i]; co[i] = sCo[i]; }
-    for (let i = 0; i < 12; i++) { ep[i] = sEp[i]; eo[i] = sEo[i]; }
+    for (let i = 0; i < 8; i++) sCp[i] = cp[M.cp[i]];
+    for (let i = 0; i < 12; i++) sEp[i] = ep[M.ep[i]];
+    for (let i = 0; i < 8; i++) cp[i] = sCp[i];
+    for (let i = 0; i < 12; i++) ep[i] = sEp[i];
   }
   return [cpEncode(cp), epUdEncode(ep), spEncode(ep)];
 }
 
+const ROT_X = [53,52,51,50,49,48,47,46,45, 11,14,17,10,13,16,9,12,15, 0,1,2,3,4,5,6,7,8, 18,19,20,21,22,23,24,25,26, 42,39,36,43,40,37,44,41,38, 35,34,33,32,31,30,29,28,27];
+const ROT_Y = [42,39,36,43,40,37,44,41,38, 6,3,0,7,4,1,8,5,2, 24,21,18,25,22,19,26,23,20, 15,12,9,16,13,10,17,14,11, 33,30,27,34,31,28,35,32,29, 47,50,53,46,49,52,45,48,51];
+const RELABEL_X: Record<string, string> = { U: 'F', F: 'D', D: 'B', B: 'U', R: 'R', L: 'L' };
+const RELABEL_Y: Record<string, string> = { U: 'R', R: 'D', D: 'L', L: 'U', F: 'F', B: 'B' };
+const UNMAP_X = [15, 16, 17, 3, 4, 5, 0, 1, 2, 6, 7, 8, 12, 13, 14, 9, 10, 11];
+const UNMAP_Y = [12, 13, 14, 0, 1, 2, 6, 7, 8, 3, 4, 5, 9, 10, 11, 15, 16, 17];
+
+function rotateFacelets(facelets: string, rot: number[], relabel: Record<string, string>): string {
+  let out = '';
+  for (let i = 0; i < 54; i++) {
+    out += relabel[facelets[rot[i]]];
+  }
+  return out;
+}
+
 // Solve one cube. Returns the move list, or null when the input names no
 // cube (the driver then writes an empty answer).
-function solveOne(facelets: string): number[] | null {
+function solveAxis(facelets: string): number[] | null {
   const cube = parseFacelets(facelets);
   if (cube === null) return null;
   const tw0 = twistEncode(cube.co);
   const fl0 = flipEncode(cube.eo);
   const sl0 = sliceEncode(cube.ep);
-  const h0 = Math.max(twistFlipPrune[tw0 * 2048 + fl0], slicePrune[sl0]);
+  const h0 = Math.max(twistFlipPrune[tw0 * 2048 + fl0], twistSlicePrune[tw0 * 495 + sl0], flipSlicePrune[fl0 * 495 + sl0]);
 
   let best: number[] | null = null;
   let bestTotal = Infinity;
-  const seen = new Set<string>();
+  const seenMinP1 = new Map<number, number>();
   let p2Nodes = 0;
 
   // Try one phase-1 solution in phase 2, keeping the shortest total.
   // Probes that lead to a phase-2 start already tried are skipped.
-  const probe = (p1: Int32Array, totalCap: number, maxDepth: number): void => {
+  const probe = (p1: Int32Array, totalCap: number, maxDepth: number, useSeen: boolean = true): void => {
     const start = phase2Start(cube, p1);
-    const key = start[0] + ',' + start[1] + ',' + start[2];
-    if (seen.has(key)) return;
-    seen.add(key);
+    const key = (start[0] * 40320 + start[1]) * 24 + start[2];
+    if (useSeen) {
+      const prev = seenMinP1.get(key);
+      if (prev !== undefined && prev <= p1.length) return;
+    }
     const h2 = Math.max(cpSlicePrune[start[0] * 24 + start[2]], epSlicePrune[start[1] * 24 + start[2]]);
     const depthCap = bestTotal === Infinity ? maxDepth : bestTotal - p1.length - 1;
     if (depthCap < h2) return;
@@ -563,9 +595,11 @@ function solveOne(facelets: string): number[] | null {
     const cap = bestTotal === Infinity
       ? Math.min(P2_FIRST_CAP, totalCap - p2Nodes)
       : Math.min(P2_PROBE_CAP, totalCap - p2Nodes);
-    const lastFace = p1.length === 0 ? -1 : (p1[p1.length - 1] / 3) | 0;
-    const r = searchPhase2(start[0], start[1], start[2], depthCap, cap, lastFace);
+    const r = searchPhase2(start[0], start[1], start[2], depthCap, cap, -1);
     p2Nodes += r.nodes;
+    if (useSeen && (r.moves !== null || !r.aborted)) {
+      seenMinP1.set(key, p1.length);
+    }
     if (r.moves !== null) {
       const total = p1.length + r.moves.length;
       if (total < bestTotal) {
@@ -585,30 +619,54 @@ function solveOne(facelets: string): number[] | null {
   }
   if (dmin < 0) dmin = 12;
 
-  // One enumeration pass two steps deeper than the shortest phase-1 depth:
-  // it collects solutions of every length up to that limit, shortest
-  // first in the search order, and each is finished in phase 2.
-  const sols: Int32Array[] = [];
-  {
+  // Iterative-deepening enumeration: at each phase-1 depth from the
+  // shortest up to four deeper, collect exact-depth solutions and finish
+  // each in phase 2. Deeper phase-1 solutions can have much shorter
+  // phase-2 completions, so they are worth probing too.
+  const maxP1 = Math.min(dmin + 4, 12);
+  for (let limit = dmin; limit <= maxP1 && limit < bestTotal; limit++) {
+    const out: Int32Array[] = [];
     const ctr: Counter = { n: 0, abort: false };
-    dfs1(tw0, fl0, sl0, 0, dmin + 2, -1, sols, KEEP, ENUM_CAP, ctr);
+    dfs1(tw0, fl0, sl0, 0, limit, -1, out, KEEP, ENUM_CAP, ctr);
+    for (const s of out) probe(s, P2_TOTAL_CAP, P2_MAX_FIRST);
   }
-  for (const s of sols) probe(s, P2_TOTAL_CAP, P2_MAX_FIRST);
 
   // Last resort: make sure every cube is answered. A deeper phase-1
   // search with a generous phase-2 depth almost always finds something.
   if (best === null) {
+    p2Nodes = 0;
     for (let limit = dmin; limit <= 13 && best === null; limit++) {
       const out: Int32Array[] = [];
       const ctr: Counter = { n: 0, abort: false };
-      dfs1(tw0, fl0, sl0, 0, limit, -1, out, 1, 5000000, ctr);
+      dfs1(tw0, fl0, sl0, 0, limit, -1, out, 50, 5000000, ctr);
       for (const s of out) {
-        probe(s, P2_TOTAL_CAP + 2000000, P2_MAX_FALLBACK);
+        probe(s, P2_TOTAL_CAP + 2000000, P2_MAX_FALLBACK, false);
         if (best !== null) break;
       }
     }
   }
   return best === null ? null : simplify(best);
+}
+
+// Solve one cube from three orientations (identity, X-rotated, Y-rotated)
+// and keep the shortest solution. A cube that is hard on one axis is
+// often easy on another, so this buys shorter totals at the cost of
+// roughly three times the runtime.
+function solveOne(facelets: string): number[] | null {
+  let best: number[] | null = null;
+  const axes: { rot: number[] | null; relabel: Record<string, string> | null; unmap: number[] | null }[] = [
+    { rot: null, relabel: null, unmap: null },
+    { rot: ROT_X, relabel: RELABEL_X, unmap: UNMAP_X },
+    { rot: ROT_Y, relabel: RELABEL_Y, unmap: UNMAP_Y },
+  ];
+  for (const a of axes) {
+    const f = a.rot === null ? facelets : rotateFacelets(facelets, a.rot, a.relabel!);
+    const moves = solveAxis(f);
+    if (moves === null) continue;
+    const mapped = a.unmap === null ? moves : moves.map(m => a.unmap![m]);
+    if (best === null || mapped.length < best.length) best = mapped;
+  }
+  return best;
 }
 
 // Fold adjacent moves on one face into a single move (U U is U2, U U'
@@ -638,7 +696,11 @@ const INPUT_DIR = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 buildTables();
-for (const id of readdirSync(INPUT_DIR).sort()) {
+const ids = readdirSync(INPUT_DIR, { withFileTypes: true })
+  .filter(dirent => dirent.isDirectory())
+  .map(dirent => dirent.name)
+  .sort();
+for (const id of ids) {
   const text = readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim();
   const moves = solveOne(text);
   const line = moves === null ? '' : moves.map(moveName).join(' ');

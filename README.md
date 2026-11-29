@@ -23,7 +23,7 @@ MAKEFUN_OUTPUT_DIR=out MAKEFUN_REFERENCE_DIR=<kit>/practice/reference \
   MAKEFUN_SCORES_DIR=scores node <kit>/program/scorer/score.ts
 ```
 
-练习集成绩：**643,383**（满分 1,000,000），10 个全答，平均 20.0 步；house baseline 两阶段 1.0.0 为 564,967。整集运行约 20 秒（60 秒上限）。
+练习集成绩：**711,750**（满分 1,000,000），10 个全答，平均 18.6 步；house baseline 两阶段 1.0.0 为 564,967。整集运行约 20 秒（60 秒上限）。
 
 ## 运行
 
